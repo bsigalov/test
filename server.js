@@ -578,6 +578,62 @@ app.post('/api/save-documents', (req, res) => {
   });
 });
 
+// --- Oref Alert Polling ---
+let latestAlertData = null;
+let lastAlertFetchTime = null;
+const sseClients = new Set();
+
+async function fetchOrefAlerts() {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch('https://www.oref.org.il/warningMessages/alert/alerts.json', {
+      signal: controller.signal,
+      headers: {
+        'Referer': 'https://www.oref.org.il/',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    });
+    clearTimeout(timeout);
+
+    const text = await res.text();
+    // Response may be empty string when no active alerts
+    latestAlertData = text.trim() ? JSON.parse(text) : [];
+    lastAlertFetchTime = new Date().toISOString();
+
+    // Notify SSE clients
+    for (const client of sseClients) {
+      client.write(`data: ${JSON.stringify({ alerts: latestAlertData, timestamp: lastAlertFetchTime })}\n\n`);
+    }
+  } catch (err) {
+    console.error('Oref fetch error:', err.message);
+  }
+}
+
+// Poll every 1 second
+setInterval(fetchOrefAlerts, 1000);
+fetchOrefAlerts(); // initial fetch
+
+// GET /api/alerts - return latest alert data
+app.get('/api/alerts', (req, res) => {
+  res.json({ alerts: latestAlertData, timestamp: lastAlertFetchTime });
+});
+
+// GET /api/alerts/stream - SSE endpoint for real-time updates
+app.get('/api/alerts/stream', (req, res) => {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+  });
+
+  // Send current state immediately
+  res.write(`data: ${JSON.stringify({ alerts: latestAlertData, timestamp: lastAlertFetchTime })}\n\n`);
+
+  sseClients.add(res);
+  req.on('close', () => sseClients.delete(res));
+});
+
 // Error handling middleware
 app.use((err, req, res, next) => {
   console.error('Server error:', err);
